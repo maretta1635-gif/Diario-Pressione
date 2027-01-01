@@ -20,7 +20,8 @@
     .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
     label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 4px; font-weight: 500; }
     input, select, button { padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; }
-    button { background: var(--accent); color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button { background: var(--accent); color: #fff; border: none; cursor: pointer; font-weight: 600; transition: opacity 0.2s, filter 0.2s; }
+    button:disabled { opacity: 0.45; filter: grayscale(0.4); cursor: not-allowed; }
     button.secondary { background: #334155; }
     button.danger { background: #b91c1c; padding: 5px 9px; font-size: 0.82rem; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -32,6 +33,7 @@
     th, td { border-bottom: 1px solid var(--border); padding: 8px 6px; text-align: left; }
     .table-wrap { overflow-x: auto; }
     .hint { font-size: 0.82rem; color: #475569; margin-top: 8px; }
+    .status-msg { font-size: 0.85rem; color: #0f766e; font-weight: 600; margin-top: 8px; min-height: 1.2em; }
     @media print {
       .no-print { display: none !important; }
       body { background: #fff; max-width: none; padding: 0; }
@@ -53,8 +55,12 @@
     <div class="grid">
       <label style="grid-column: 1 / -1;">Note <input type="text" id="note" placeholder="Es. a riposo, prima della terapia..." /></label>
     </div>
-    <button type="submit">Salva rilevazione</button>
+    <div class="actions">
+      <button type="submit" id="saveBtn">Registra rilevazione</button>
+      <button type="button" class="secondary" id="clearFormBtn">Pulisci campi</button>
+    </div>
     <p id="fasciaPreview" class="hint">Fascia rilevata automaticamente: -</p>
+    <p id="formStatus" class="status-msg" aria-live="polite"></p>
   </form>
 
   <div class="card no-print">
@@ -98,7 +104,7 @@
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Data</th><th>Ora</th><th>Fascia</th><th>SYS</th><th>DIA</th><th>BPM</th><th>Note</th><th class="no-print"></th></tr>
+          <tr><th>Data</th><th>Ora</th><th>Fascia</th><th>SYS</th><th>DIA</th><th>BPM</th><th>Note</th><th class="no-print">Azioni</th></tr>
         </thead>
         <tbody id="rows"></tbody>
       </table>
@@ -109,6 +115,11 @@
     const STORAGE_KEY = "bp_records_v1";
     const FASCE = ["Mattina", "Pomeriggio", "Sera", "Notte"];
     let trendChart, slotChart;
+    let lastSavedFingerprint = null;
+
+    const saveBtn = document.getElementById("saveBtn");
+    const formStatus = document.getElementById("formStatus");
+    const formInputs = ["data", "ora", "sys", "dia", "bpm", "note"].map(id => document.getElementById(id));
 
     function getFasciaFromTime(oraStr) {
       const match = /^(\d{2}):(\d{2})/.exec(oraStr || "");
@@ -124,6 +135,25 @@
       const ora = document.getElementById("ora").value;
       document.getElementById("fasciaPreview").textContent =
         `Fascia rilevata automaticamente: ${getFasciaFromTime(ora)}`;
+    }
+
+    function currentFingerprint() {
+      const data = document.getElementById("data").value;
+      const ora = document.getElementById("ora").value;
+      const sys = document.getElementById("sys").value.trim();
+      const dia = document.getElementById("dia").value.trim();
+      const bpm = document.getElementById("bpm").value.trim();
+      const note = document.getElementById("note").value.trim();
+      return `${data}|${ora}|${sys}|${dia}|${bpm}|${note}`;
+    }
+
+    function syncSaveButtonState() {
+      const fp = currentFingerprint();
+      const isSameAsLastSaved = lastSavedFingerprint !== null && fp === lastSavedFingerprint;
+      saveBtn.disabled = isSameAsLastSaved;
+      if (!isSameAsLastSaved && formStatus.textContent.includes("Già registrata")) {
+        formStatus.textContent = "";
+      }
     }
 
     const loadRecords = () => {
@@ -161,10 +191,11 @@
       tbody.innerHTML = "";
       [...records].reverse().forEach(r => {
         const tr = document.createElement("tr");
+        const safeNote = (r.note || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         tr.innerHTML = `
           <td>${r.data}</td><td>${r.ora}</td><td>${r.fascia}</td>
-          <td>${r.sys}</td><td>${r.dia}</td><td>${r.bpm}</td><td>${r.note || ""}</td>
-          <td class="no-print"><button class="danger" onclick="removeRecord('${r.id}')">X</button></td>
+          <td>${r.sys}</td><td>${r.dia}</td><td>${r.bpm}</td><td>${safeNote}</td>
+          <td class="no-print"><button type="button" class="danger" onclick="removeRecord('${r.id}')">Elimina</button></td>
         `;
         tbody.appendChild(tr);
       });
@@ -200,33 +231,71 @@
     }
 
     window.removeRecord = (id) => {
+      const target = loadRecords().find(r => r.id === id);
+      const label = target ? `${target.data} ${target.ora} (${target.sys}/${target.dia})` : "questa rilevazione";
+      if (!confirm(`Vuoi eliminare ${label}?`)) return;
       saveRecords(loadRecords().filter(r => r.id !== id));
       render();
     };
 
     document.getElementById("ora").addEventListener("input", updateFasciaPreview);
     document.getElementById("ora").addEventListener("change", updateFasciaPreview);
+    formInputs.forEach(el => {
+      el.addEventListener("input", syncSaveButtonState);
+      el.addEventListener("change", syncSaveButtonState);
+    });
+
+    document.getElementById("clearFormBtn").addEventListener("click", () => {
+      document.getElementById("sys").value = "";
+      document.getElementById("dia").value = "";
+      document.getElementById("bpm").value = "";
+      document.getElementById("note").value = "";
+      lastSavedFingerprint = null;
+      formStatus.textContent = "";
+      syncSaveButtonState();
+    });
 
     document.getElementById("entryForm").addEventListener("submit", (e) => {
       e.preventDefault();
+      if (saveBtn.disabled) return;
+
       const sys = Number(document.getElementById("sys").value);
       const dia = Number(document.getElementById("dia").value);
+      const bpm = Number(document.getElementById("bpm").value);
       if (sys <= dia) { alert("La massima deve essere maggiore della minima."); return; }
 
       const data = document.getElementById("data").value;
       const ora = document.getElementById("ora").value;
+      const note = document.getElementById("note").value.trim();
+      const all = loadRecords();
+
+      const duplicate = all.some(r =>
+        r.data === data &&
+        r.ora === ora &&
+        Number(r.sys) === sys &&
+        Number(r.dia) === dia &&
+        Number(r.bpm) === bpm
+      );
+      if (duplicate) {
+        lastSavedFingerprint = currentFingerprint();
+        syncSaveButtonState();
+        formStatus.textContent = "Già registrata una rilevazione identica per data, ora e valori.";
+        alert("Questa rilevazione risulta già presente.");
+        return;
+      }
+
       const rec = {
         id: `${data}T${ora}-${crypto.randomUUID().slice(0, 6)}`,
         data, ora,
         fascia: getFasciaFromTime(ora),
-        sys, dia,
-        bpm: Number(document.getElementById("bpm").value),
-        note: document.getElementById("note").value.trim()
+        sys, dia, bpm, note
       };
-      const all = loadRecords();
       all.push(rec);
       saveRecords(all);
-      document.getElementById("note").value = "";
+
+      lastSavedFingerprint = currentFingerprint();
+      syncSaveButtonState();
+      formStatus.textContent = "Rilevazione salvata. Modifica un campo per registrarne una nuova.";
       render();
     });
 
@@ -300,6 +369,7 @@
     document.getElementById("data").value = now.toISOString().slice(0, 10);
     document.getElementById("ora").value = now.toTimeString().slice(0, 5);
     updateFasciaPreview();
+    syncSaveButtonState();
     render();
   </script>
 </body>
