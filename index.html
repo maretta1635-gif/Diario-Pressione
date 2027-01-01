@@ -20,8 +20,13 @@
     .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
     label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 4px; font-weight: 500; }
     input, select, button { padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; }
-    button { background: var(--accent); color: #fff; border: none; cursor: pointer; font-weight: 600; transition: opacity 0.2s, filter 0.2s; }
-    button:disabled { opacity: 0.45; filter: grayscale(0.4); cursor: not-allowed; }
+    button { background: var(--accent); color: #fff; border: none; cursor: pointer; font-weight: 600; transition: opacity 0.2s, background-color 0.2s; }
+    button:disabled, button.is-saved {
+      background: #cbd5e1 !important;
+      color: #475569 !important;
+      opacity: 0.65 !important;
+      cursor: not-allowed !important;
+    }
     button.secondary { background: #334155; }
     button.danger { background: #b91c1c; padding: 5px 9px; font-size: 0.82rem; }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -29,7 +34,7 @@
     .stat-box { background: #f1f5f9; border-radius: 8px; padding: 10px 12px; }
     .stat-box span { display: block; font-size: 0.78rem; color: #475569; }
     .stat-box strong { font-size: 1.15rem; }
-    .val-alert { color: var(--alert); font-weight: 700; }
+    .val-alert { color: #dc2626 !important; font-weight: 700 !important; }
     table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.88rem; }
     th, td { border-bottom: 1px solid var(--border); padding: 8px 6px; text-align: left; }
     .table-wrap { overflow-x: auto; }
@@ -119,7 +124,7 @@
     const SYS_THRESHOLD = 125;
     const DIA_THRESHOLD = 89;
     let trendChart, slotChart;
-    let lastSavedFingerprint = null;
+    let lastSavedCoreKey = null;
 
     const saveBtn = document.getElementById("saveBtn");
     const formStatus = document.getElementById("formStatus");
@@ -130,8 +135,8 @@
 
     function formatAlertValue(val, isAlert, suffix = "") {
       if (val === "-") return "-";
-      const cls = isAlert ? ' class="val-alert"' : "";
-      return `<span${cls}>${val}${suffix}</span>`;
+      if (!isAlert) return `${val}${suffix}`;
+      return `<span class="val-alert" style="color:#dc2626;font-weight:700;">${val}${suffix}</span>`;
     }
 
     function getFasciaFromTime(oraStr) {
@@ -150,23 +155,18 @@
         `Fascia rilevata automaticamente: ${getFasciaFromTime(ora)}`;
     }
 
-    function currentFingerprint() {
-      const data = document.getElementById("data").value;
-      const ora = document.getElementById("ora").value;
-      const sys = document.getElementById("sys").value.trim();
-      const dia = document.getElementById("dia").value.trim();
-      const bpm = document.getElementById("bpm").value.trim();
-      const note = document.getElementById("note").value.trim();
-      return `${data}|${ora}|${sys}|${dia}|${bpm}|${note}`;
+    function buildCoreKey(data, ora, sys, dia, bpm) {
+      return `${data}|${ora}|${Number(sys)}|${Number(dia)}|${Number(bpm)}`;
     }
 
-    function syncSaveButtonState() {
-      const fp = currentFingerprint();
-      const isSameAsLastSaved = lastSavedFingerprint !== null && fp === lastSavedFingerprint;
-      saveBtn.disabled = isSameAsLastSaved;
-      if (!isSameAsLastSaved && formStatus.textContent.includes("Già registrata")) {
-        formStatus.textContent = "";
-      }
+    function currentCoreKey() {
+      return buildCoreKey(
+        document.getElementById("data").value,
+        document.getElementById("ora").value,
+        document.getElementById("sys").value.trim(),
+        document.getElementById("dia").value.trim(),
+        document.getElementById("bpm").value.trim()
+      );
     }
 
     const loadRecords = () => {
@@ -178,6 +178,31 @@
       }
     };
     const saveRecords = (recs) => localStorage.setItem(STORAGE_KEY, JSON.stringify(recs));
+
+    function hasDuplicateCore(records, coreKey) {
+      return records.some(r => buildCoreKey(r.data, r.ora, r.sys, r.dia, r.bpm) === coreKey);
+    }
+
+    function syncSaveButtonState() {
+      const key = currentCoreKey();
+      const hasValues = Boolean(
+        document.getElementById("data").value &&
+        document.getElementById("ora").value &&
+        document.getElementById("sys").value.trim() &&
+        document.getElementById("dia").value.trim() &&
+        document.getElementById("bpm").value.trim()
+      );
+      const isDuplicate = hasValues && (key === lastSavedCoreKey || hasDuplicateCore(loadRecords(), key));
+
+      saveBtn.disabled = isDuplicate;
+      saveBtn.classList.toggle("is-saved", isDuplicate);
+
+      if (isDuplicate && !formStatus.textContent) {
+        formStatus.textContent = "Valori già presenti: modifica data, ora o numeri per registrare.";
+      } else if (!isDuplicate && formStatus.textContent.startsWith("Valori già presenti")) {
+        formStatus.textContent = "";
+      }
+    }
 
     function getFiltered() {
       const from = document.getElementById("fromDate").value;
@@ -259,6 +284,7 @@
       const label = target ? `${target.data} ${target.ora} (${target.sys}/${target.dia})` : "questa rilevazione";
       if (!confirm(`Vuoi eliminare ${label}?`)) return;
       saveRecords(loadRecords().filter(r => r.id !== id));
+      syncSaveButtonState();
       render();
     };
 
@@ -274,7 +300,7 @@
       document.getElementById("dia").value = "";
       document.getElementById("bpm").value = "";
       document.getElementById("note").value = "";
-      lastSavedFingerprint = null;
+      lastSavedCoreKey = null;
       formStatus.textContent = "";
       syncSaveButtonState();
     });
@@ -292,18 +318,12 @@
       const ora = document.getElementById("ora").value;
       const note = document.getElementById("note").value.trim();
       const all = loadRecords();
+      const coreKey = buildCoreKey(data, ora, sys, dia, bpm);
 
-      const duplicate = all.some(r =>
-        r.data === data &&
-        r.ora === ora &&
-        Number(r.sys) === sys &&
-        Number(r.dia) === dia &&
-        Number(r.bpm) === bpm
-      );
-      if (duplicate) {
-        lastSavedFingerprint = currentFingerprint();
+      if (hasDuplicateCore(all, coreKey)) {
+        lastSavedCoreKey = coreKey;
         syncSaveButtonState();
-        formStatus.textContent = "Già registrata una rilevazione identica per data, ora e valori.";
+        formStatus.textContent = "Valori già presenti: rilevazione doppia bloccata.";
         alert("Questa rilevazione risulta già presente.");
         return;
       }
@@ -317,9 +337,9 @@
       all.push(rec);
       saveRecords(all);
 
-      lastSavedFingerprint = currentFingerprint();
+      lastSavedCoreKey = coreKey;
       syncSaveButtonState();
-      formStatus.textContent = "Rilevazione salvata. Modifica un campo per registrarne una nuova.";
+      formStatus.textContent = "Rilevazione salvata. Modifica data, ora o valori per registrarne una nuova.";
       render();
     });
 
@@ -365,6 +385,7 @@
           }
         }
         saveRecords([...byId.values()]);
+        syncSaveButtonState();
         render();
         alert(`Ripristino completato. Nuove/aggiornate: ${added} rilevazioni.`);
       } catch {
