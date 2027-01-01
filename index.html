@@ -34,4 +34,367 @@
     th, td { border-bottom: 1px solid var(--border); padding: 8px 6px; text-align: left; }
     .table-wrap { overflow-x: auto; }
     .hint { font-size: 0.82rem; color: #475569; margin-top: 8px; }
-    .status-msg { font-size: 0.85rem; color: #0f766e; font-weight: 600; margin-top:
+    .status-msg { font-size: 0.85rem; color: #0f766e; font-weight: 600; margin-top: 8px; min-height: 1.2em; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff; max-width: none; padding: 0; }
+      .card { border: none; box-shadow: none; padding: 0 0 12px; break-inside: avoid; }
+      .val-alert { color: #b91c1c !important; font-weight: 700 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Diario Pressione Arteriosa</h1>
+
+  <form id="entryForm" class="card no-print">
+    <div class="grid">
+      <label>Data <input type="date" id="data" required /></label>
+      <label>Ora <input type="time" id="ora" required /></label>
+      <label>Massima (SYS) <input type="number" id="sys" min="60" max="260" required /></label>
+      <label>Minima (DIA) <input type="number" id="dia" min="30" max="160" required /></label>
+      <label>Battito (BPM) <input type="number" id="bpm" min="30" max="220" required /></label>
+    </div>
+    <div class="grid">
+      <label style="grid-column: 1 / -1;">Note <input type="text" id="note" placeholder="Es. a riposo, prima della terapia..." /></label>
+    </div>
+    <div class="actions">
+      <button type="submit" id="saveBtn">Registra rilevazione</button>
+      <button type="button" class="secondary" id="clearFormBtn">Pulisci campi</button>
+    </div>
+    <p id="fasciaPreview" class="hint">Fascia rilevata automaticamente: -</p>
+    <p id="formStatus" class="status-msg" aria-live="polite"></p>
+  </form>
+
+  <div class="card no-print">
+    <div class="grid">
+      <label>Dal <input type="date" id="fromDate" /></label>
+      <label>Al <input type="date" id="toDate" /></label>
+      <label>Fascia filtro
+        <select id="filterFascia">
+          <option value="">Tutte</option>
+          <option value="Mattina">Mattina</option>
+          <option value="Pomeriggio">Pomeriggio</option>
+          <option value="Sera">Sera</option>
+          <option value="Notte">Notte</option>
+        </select>
+      </label>
+    </div>
+    <div class="actions">
+      <button type="button" class="secondary" id="applyFilter">Filtra</button>
+      <button type="button" class="secondary" id="resetFilter">Reset</button>
+      <button type="button" class="secondary" id="exportJson">Backup JSON</button>
+      <button type="button" class="secondary" id="importJsonBtn">Ripristina JSON</button>
+      <input type="file" id="importJsonFile" accept="application/json,.json" hidden />
+      <button type="button" class="secondary" id="exportCsv">CSV</button>
+      <button type="button" onclick="window.print()">Stampa / PDF</button>
+    </div>
+    <p class="hint">iPhone/iPad: Safari → Condividi → <strong>Aggiungi a Home</strong>. Android: Chrome → menu ⋮ → <strong>Installa app</strong>.</p>
+  </div>
+
+  <div class="card">
+    <div id="summary" class="stats"></div>
+    <div class="charts-grid">
+      <div>
+        <h3 style="margin:0 0 8px;font-size:1rem;">Andamento temporale</h3>
+        <canvas id="trendChart" height="190"></canvas>
+      </div>
+      <div>
+        <h3 style="margin:0 0 8px;font-size:1rem;">Medie per fascia oraria</h3>
+        <canvas id="slotChart" height="190"></canvas>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Data</th><th>Ora</th><th>Fascia</th><th>SYS</th><th>DIA</th><th>BPM</th><th>Note</th><th class="no-print">Azioni</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "bp_records_v1";
+    const FASCE = ["Mattina", "Pomeriggio", "Sera", "Notte"];
+    const SYS_THRESHOLD = 125;
+    const DIA_THRESHOLD = 89;
+    let trendChart, slotChart;
+    let lastSavedFingerprint = null;
+
+    const saveBtn = document.getElementById("saveBtn");
+    const formStatus = document.getElementById("formStatus");
+    const formInputs = ["data", "ora", "sys", "dia", "bpm", "note"].map(id => document.getElementById(id));
+
+    const isSysAlert = (val) => Number.isFinite(Number(val)) && Number(val) > SYS_THRESHOLD;
+    const isDiaAlert = (val) => Number.isFinite(Number(val)) && Number(val) > DIA_THRESHOLD;
+
+    function formatAlertValue(val, isAlert, suffix = "") {
+      if (val === "-") return "-";
+      const cls = isAlert ? ' class="val-alert"' : "";
+      return `<span${cls}>${val}${suffix}</span>`;
+    }
+
+    function getFasciaFromTime(oraStr) {
+      const match = /^(\d{2}):(\d{2})/.exec(oraStr || "");
+      if (!match) return "Notte";
+      const hour = Number(match[1]);
+      if (hour >= 6 && hour < 13) return "Mattina";
+      if (hour >= 13 && hour < 17) return "Pomeriggio";
+      if (hour >= 17 && hour < 23) return "Sera";
+      return "Notte";
+    }
+
+    function updateFasciaPreview() {
+      const ora = document.getElementById("ora").value;
+      document.getElementById("fasciaPreview").textContent =
+        `Fascia rilevata automaticamente: ${getFasciaFromTime(ora)}`;
+    }
+
+    function currentFingerprint() {
+      const data = document.getElementById("data").value;
+      const ora = document.getElementById("ora").value;
+      const sys = document.getElementById("sys").value.trim();
+      const dia = document.getElementById("dia").value.trim();
+      const bpm = document.getElementById("bpm").value.trim();
+      const note = document.getElementById("note").value.trim();
+      return `${data}|${ora}|${sys}|${dia}|${bpm}|${note}`;
+    }
+
+    function syncSaveButtonState() {
+      const fp = currentFingerprint();
+      const isSameAsLastSaved = lastSavedFingerprint !== null && fp === lastSavedFingerprint;
+      saveBtn.disabled = isSameAsLastSaved;
+      if (!isSameAsLastSaved && formStatus.textContent.includes("Già registrata")) {
+        formStatus.textContent = "";
+      }
+    }
+
+    const loadRecords = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    };
+    const saveRecords = (recs) => localStorage.setItem(STORAGE_KEY, JSON.stringify(recs));
+
+    function getFiltered() {
+      const from = document.getElementById("fromDate").value;
+      const to = document.getElementById("toDate").value;
+      const fascia = document.getElementById("filterFascia").value;
+      return loadRecords()
+        .map(r => ({ ...r, fascia: r.fascia || getFasciaFromTime(r.ora) }))
+        .filter(r => (!from || r.data >= from) && (!to || r.data <= to) && (!fascia || r.fascia === fascia))
+        .sort((a, b) => `${a.data}T${a.ora}`.localeCompare(`${b.data}T${b.ora}`));
+    }
+
+    const avgNum = (arr, key) => arr.length ? arr.reduce((s, x) => s + Number(x[key]), 0) / arr.length : null;
+    const avg = (arr, key) => {
+      const v = avgNum(arr, key);
+      return v === null ? "-" : v.toFixed(1);
+    };
+
+    function render() {
+      const records = getFiltered();
+      const avgSysNum = avgNum(records, "sys");
+      const avgDiaNum = avgNum(records, "dia");
+      const avgSysText = avgSysNum === null ? "-" : avgSysNum.toFixed(1);
+      const avgDiaText = avgDiaNum === null ? "-" : avgDiaNum.toFixed(1);
+
+      document.getElementById("summary").innerHTML = `
+        <div class="stat-box"><span>Rilevazioni</span><strong>${records.length}</strong></div>
+        <div class="stat-box"><span>Media SYS</span><strong>${formatAlertValue(avgSysText, avgSysNum !== null && avgSysNum > SYS_THRESHOLD, " mmHg")}</strong></div>
+        <div class="stat-box"><span>Media DIA</span><strong>${formatAlertValue(avgDiaText, avgDiaNum !== null && avgDiaNum > DIA_THRESHOLD, " mmHg")}</strong></div>
+        <div class="stat-box"><span>Media BPM</span><strong>${avg(records, "bpm")}</strong></div>
+      `;
+
+      const tbody = document.getElementById("rows");
+      tbody.innerHTML = "";
+      [...records].reverse().forEach(r => {
+        const tr = document.createElement("tr");
+        const safeNote = (r.note || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        tr.innerHTML = `
+          <td>${r.data}</td><td>${r.ora}</td><td>${r.fascia}</td>
+          <td>${formatAlertValue(r.sys, isSysAlert(r.sys))}</td>
+          <td>${formatAlertValue(r.dia, isDiaAlert(r.dia))}</td>
+          <td>${r.bpm}</td><td>${safeNote}</td>
+          <td class="no-print"><button type="button" class="danger" onclick="removeRecord('${r.id}')">Elimina</button></td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      if (trendChart) trendChart.destroy();
+      trendChart = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: {
+          labels: records.map(r => `${r.data.slice(5)} ${r.ora}`),
+          datasets: [
+            { label: "SYS", data: records.map(r => r.sys), borderColor: "#dc2626", tension: 0.25 },
+            { label: "DIA", data: records.map(r => r.dia), borderColor: "#2563eb", tension: 0.25 },
+            { label: "BPM", data: records.map(r => r.bpm), borderColor: "#059669", tension: 0.25 }
+          ]
+        },
+        options: { responsive: true, interaction: { mode: "index", intersect: false } }
+      });
+
+      const slotGroups = FASCE.map(f => records.filter(r => r.fascia === f));
+      if (slotChart) slotChart.destroy();
+      slotChart = new Chart(document.getElementById("slotChart"), {
+        type: "bar",
+        data: {
+          labels: FASCE,
+          datasets: [
+            { label: "Media SYS", data: slotGroups.map(g => g.length ? Number(avg(g, "sys")) : 0), backgroundColor: "#dc2626" },
+            { label: "Media DIA", data: slotGroups.map(g => g.length ? Number(avg(g, "dia")) : 0), backgroundColor: "#2563eb" },
+            { label: "Media BPM", data: slotGroups.map(g => g.length ? Number(avg(g, "bpm")) : 0), backgroundColor: "#059669" }
+          ]
+        },
+        options: { responsive: true, scales: { y: { beginAtZero: true } } }
+      });
+    }
+
+    window.removeRecord = (id) => {
+      const target = loadRecords().find(r => r.id === id);
+      const label = target ? `${target.data} ${target.ora} (${target.sys}/${target.dia})` : "questa rilevazione";
+      if (!confirm(`Vuoi eliminare ${label}?`)) return;
+      saveRecords(loadRecords().filter(r => r.id !== id));
+      render();
+    };
+
+    document.getElementById("ora").addEventListener("input", updateFasciaPreview);
+    document.getElementById("ora").addEventListener("change", updateFasciaPreview);
+    formInputs.forEach(el => {
+      el.addEventListener("input", syncSaveButtonState);
+      el.addEventListener("change", syncSaveButtonState);
+    });
+
+    document.getElementById("clearFormBtn").addEventListener("click", () => {
+      document.getElementById("sys").value = "";
+      document.getElementById("dia").value = "";
+      document.getElementById("bpm").value = "";
+      document.getElementById("note").value = "";
+      lastSavedFingerprint = null;
+      formStatus.textContent = "";
+      syncSaveButtonState();
+    });
+
+    document.getElementById("entryForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (saveBtn.disabled) return;
+
+      const sys = Number(document.getElementById("sys").value);
+      const dia = Number(document.getElementById("dia").value);
+      const bpm = Number(document.getElementById("bpm").value);
+      if (sys <= dia) { alert("La massima deve essere maggiore della minima."); return; }
+
+      const data = document.getElementById("data").value;
+      const ora = document.getElementById("ora").value;
+      const note = document.getElementById("note").value.trim();
+      const all = loadRecords();
+
+      const duplicate = all.some(r =>
+        r.data === data &&
+        r.ora === ora &&
+        Number(r.sys) === sys &&
+        Number(r.dia) === dia &&
+        Number(r.bpm) === bpm
+      );
+      if (duplicate) {
+        lastSavedFingerprint = currentFingerprint();
+        syncSaveButtonState();
+        formStatus.textContent = "Già registrata una rilevazione identica per data, ora e valori.";
+        alert("Questa rilevazione risulta già presente.");
+        return;
+      }
+
+      const rec = {
+        id: `${data}T${ora}-${crypto.randomUUID().slice(0, 6)}`,
+        data, ora,
+        fascia: getFasciaFromTime(ora),
+        sys, dia, bpm, note
+      };
+      all.push(rec);
+      saveRecords(all);
+
+      lastSavedFingerprint = currentFingerprint();
+      syncSaveButtonState();
+      formStatus.textContent = "Rilevazione salvata. Modifica un campo per registrarne una nuova.";
+      render();
+    });
+
+    document.getElementById("applyFilter").onclick = render;
+    document.getElementById("resetFilter").onclick = () => {
+      document.getElementById("fromDate").value = "";
+      document.getElementById("toDate").value = "";
+      document.getElementById("filterFascia").value = "";
+      render();
+    };
+
+    document.getElementById("exportJson").onclick = () => {
+      const payload = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        records: loadRecords()
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `diario-pressione-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+    };
+
+    const fileInput = document.getElementById("importJsonFile");
+    document.getElementById("importJsonBtn").onclick = () => fileInput.click();
+    fileInput.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const incoming = Array.isArray(parsed) ? parsed : parsed.records;
+        if (!Array.isArray(incoming)) throw new Error("Formato non valido");
+
+        const existing = loadRecords();
+        const byId = new Map(existing.map(r => [r.id, r]));
+        let added = 0;
+        for (const r of incoming) {
+          if (r && r.data && r.ora && r.sys && r.dia && r.bpm) {
+            const id = r.id || `${r.data}T${r.ora}-${crypto.randomUUID().slice(0, 6)}`;
+            if (!byId.has(id)) added++;
+            byId.set(id, { ...r, id, fascia: r.fascia || getFasciaFromTime(r.ora) });
+          }
+        }
+        saveRecords([...byId.values()]);
+        render();
+        alert(`Ripristino completato. Nuove/aggiornate: ${added} rilevazioni.`);
+      } catch {
+        alert("File JSON non valido.");
+      } finally {
+        fileInput.value = "";
+      }
+    };
+
+    document.getElementById("exportCsv").onclick = () => {
+      const recs = getFiltered();
+      const header = "data,ora,fascia,sys,dia,bpm,note\n";
+      const csv = header + recs.map(r => `${r.data},${r.ora},${r.fascia},${r.sys},${r.dia},${r.bpm},"${(r.note || "").replace(/"/g, '""')}"`).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "pressione.csv";
+      a.click();
+    };
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+    }
+
+    const now = new Date();
+    document.getElementById("data").value = now.toISOString().slice(0, 10);
+    document.getElementById("ora").value = now.toTimeString().slice(0, 5);
+    updateFasciaPreview();
+    syncSaveButtonState();
+    render();
+  </script>
+</body>
+</html>
