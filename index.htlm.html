@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Diario Pressione Arteriosa</title>
+  <meta name="theme-color" content="#0f766e" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root { --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0; --text: #0f172a; --accent: #0f766e; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); max-width: 1020px; margin: 0 auto; padding: 20px 14px 48px; }
+    h1 { margin: 0 0 14px; font-size: 1.5rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 4px; font-weight: 500; }
+    input, select, button { padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; }
+    button { background: var(--accent); color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #334155; }
+    button.danger { background: #b91c1c; padding: 5px 9px; font-size: 0.82rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .stat-box { background: #f1f5f9; border-radius: 8px; padding: 10px 12px; }
+    .stat-box span { display: block; font-size: 0.78rem; color: #475569; }
+    .stat-box strong { font-size: 1.15rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.88rem; }
+    th, td { border-bottom: 1px solid var(--border); padding: 8px 6px; text-align: left; }
+    .table-wrap { overflow-x: auto; }
+    .hint { font-size: 0.82rem; color: #475569; margin-top: 8px; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff; max-width: none; padding: 0; }
+      .card { border: none; box-shadow: none; padding: 0 0 12px; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Diario Pressione Arteriosa</h1>
+
+  <form id="entryForm" class="card no-print">
+    <div class="grid">
+      <label>Data <input type="date" id="data" required /></label>
+      <label>Ora <input type="time" id="ora" required /></label>
+      <label>Fascia
+        <select id="fascia">
+          <option value="Mattina">Mattina</option>
+          <option value="Pomeriggio">Pomeriggio</option>
+          <option value="Sera">Sera</option>
+        </select>
+      </label>
+      <label>Massima (SYS) <input type="number" id="sys" min="60" max="260" required /></label>
+      <label>Minima (DIA) <input type="number" id="dia" min="30" max="160" required /></label>
+      <label>Battito (BPM) <input type="number" id="bpm" min="30" max="220" required /></label>
+    </div>
+    <div class="grid">
+      <label style="grid-column: 1 / -1;">Note <input type="text" id="note" placeholder="Es. a riposo, prima della terapia..." /></label>
+    </div>
+    <button type="submit">Salva rilevazione</button>
+  </form>
+
+  <div class="card no-print">
+    <div class="grid">
+      <label>Dal <input type="date" id="fromDate" /></label>
+      <label>Al <input type="date" id="toDate" /></label>
+      <label>Fascia filtro
+        <select id="filterFascia">
+          <option value="">Tutte</option>
+          <option value="Mattina">Mattina</option>
+          <option value="Pomeriggio">Pomeriggio</option>
+          <option value="Sera">Sera</option>
+        </select>
+      </label>
+    </div>
+    <div class="actions">
+      <button type="button" class="secondary" id="applyFilter">Filtra</button>
+      <button type="button" class="secondary" id="resetFilter">Reset</button>
+      <button type="button" class="secondary" id="exportJson">Backup JSON</button>
+      <button type="button" class="secondary" id="importJsonBtn">Ripristina JSON</button>
+      <input type="file" id="importJsonFile" accept="application/json,.json" hidden />
+      <button type="button" class="secondary" id="exportCsv">CSV</button>
+      <button type="button" onclick="window.print()">Stampa / PDF</button>
+    </div>
+    <p class="hint">iPhone/iPad: Safari → Condividi → <strong>Aggiungi a Home</strong>. Android: Chrome → menu ⋮ → <strong>Installa app</strong>.</p>
+  </div>
+
+  <div class="card">
+    <div id="summary" class="stats"></div>
+    <div class="charts-grid">
+      <div>
+        <h3 style="margin:0 0 8px;font-size:1rem;">Andamento temporale</h3>
+        <canvas id="trendChart" height="190"></canvas>
+      </div>
+      <div>
+        <h3 style="margin:0 0 8px;font-size:1rem;">Medie per fascia oraria</h3>
+        <canvas id="slotChart" height="190"></canvas>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Data</th><th>Ora</th><th>Fascia</th><th>SYS</th><th>DIA</th><th>BPM</th><th>Note</th><th class="no-print"></th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "bp_records_v1";
+    const FASCE = ["Mattina", "Pomeriggio", "Sera"];
+    let trendChart, slotChart;
+
+    const loadRecords = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    };
+    const saveRecords = (recs) => localStorage.setItem(STORAGE_KEY, JSON.stringify(recs));
+
+    function getFiltered() {
+      const from = document.getElementById("fromDate").value;
+      const to = document.getElementById("toDate").value;
+      const fascia = document.getElementById("filterFascia").value;
+      return loadRecords()
+        .filter(r => (!from || r.data >= from) && (!to || r.data <= to) && (!fascia || r.fascia === fascia))
+        .sort((a, b) => `${a.data}T${a.ora}`.localeCompare(`${b.data}T${b.ora}`));
+    }
+
+    const avg = (arr, key) => arr.length ? (arr.reduce((s, x) => s + Number(x[key]), 0) / arr.length).toFixed(1) : "-";
+
+    function render() {
+      const records = getFiltered();
+      document.getElementById("summary").innerHTML = `
+        <div class="stat-box"><span>Rilevazioni</span><strong>${records.length}</strong></div>
+        <div class="stat-box"><span>Media SYS</span><strong>${avg(records, "sys")} mmHg</strong></div>
+        <div class="stat-box"><span>Media DIA</span><strong>${avg(records, "dia")} mmHg</strong></div>
+        <div class="stat-box"><span>Media BPM</span><strong>${avg(records, "bpm")}</strong></div>
+      `;
+
+      const tbody = document.getElementById("rows");
+      tbody.innerHTML = "";
+      [...records].reverse().forEach(r => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${r.data}</td><td>${r.ora}</td><td>${r.fascia}</td>
+          <td>${r.sys}</td><td>${r.dia}</td><td>${r.bpm}</td><td>${r.note || ""}</td>
+          <td class="no-print"><button class="danger" onclick="removeRecord('${r.id}')">X</button></td>
+        `;
+        tbody.appendChild(tr);
+      });
+
+      if (trendChart) trendChart.destroy();
+      trendChart = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: {
+          labels: records.map(r => `${r.data.slice(5)} ${r.ora}`),
+          datasets: [
+            { label: "SYS", data: records.map(r => r.sys), borderColor: "#dc2626", tension: 0.25 },
+            { label: "DIA", data: records.map(r => r.dia), borderColor: "#2563eb", tension: 0.25 },
+            { label: "BPM", data: records.map(r => r.bpm), borderColor: "#059669", tension: 0.25 }
+          ]
+        },
+        options: { responsive: true, interaction: { mode: "index", intersect: false } }
+      });
+
+      const slotGroups = FASCE.map(f => records.filter(r => r.fascia === f));
+      if (slotChart) slotChart.destroy();
+      slotChart = new Chart(document.getElementById("slotChart"), {
+        type: "bar",
+        data: {
+          labels: FASCE,
+          datasets: [
+            { label: "Media SYS", data: slotGroups.map(g => g.length ? Number(avg(g, "sys")) : 0), backgroundColor: "#dc2626" },
+            { label: "Media DIA", data: slotGroups.map(g => g.length ? Number(avg(g, "dia")) : 0), backgroundColor: "#2563eb" },
+            { label: "Media BPM", data: slotGroups.map(g => g.length ? Number(avg(g, "bpm")) : 0), backgroundColor: "#059669" }
+          ]
+        },
+        options: { responsive: true, scales: { y: { beginAtZero: true } } }
+      });
+    }
+
+    window.removeRecord = (id) => {
+      saveRecords(loadRecords().filter(r => r.id !== id));
+      render();
+    };
+
+    document.getElementById("entryForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const sys = Number(document.getElementById("sys").value);
+      const dia = Number(document.getElementById("dia").value);
+      if (sys <= dia) { alert("La massima deve essere maggiore della minima."); return; }
+
+      const data = document.getElementById("data").value;
+      const ora = document.getElementById("ora").value;
+      const rec = {
+        id: `${data}T${ora}-${crypto.randomUUID().slice(0, 6)}`,
+        data, ora,
+        fascia: document.getElementById("fascia").value,
+        sys, dia,
+        bpm: Number(document.getElementById("bpm").value),
+        note: document.getElementById("note").value.trim()
+      };
+      const all = loadRecords();
+      all.push(rec);
+      saveRecords(all);
+      document.getElementById("note").value = "";
+      render();
+    });
+
+    document.getElementById("applyFilter").onclick = render;
+    document.getElementById("resetFilter").onclick = () => {
+      document.getElementById("fromDate").value = "";
+      document.getElementById("toDate").value = "";
+      document.getElementById("filterFascia").value = "";
+      render();
+    };
+
+    document.getElementById("exportJson").onclick = () => {
+      const payload = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        records: loadRecords()
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `diario-pressione-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+    };
+
+    const fileInput = document.getElementById("importJsonFile");
+    document.getElementById("importJsonBtn").onclick = () => fileInput.click();
+    fileInput.onchange = async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const incoming = Array.isArray(parsed) ? parsed : parsed.records;
+        if (!Array.isArray(incoming)) throw new Error("Formato non valido");
+
+        const existing = loadRecords();
+        const byId = new Map(existing.map(r => [r.id, r]));
+        let added = 0;
+        for (const r of incoming) {
+          if (r && r.data && r.ora && r.sys && r.dia && r.bpm) {
+            const id = r.id || `${r.data}T${r.ora}-${crypto.randomUUID().slice(0, 6)}`;
+            if (!byId.has(id)) added++;
+            byId.set(id, { ...r, id });
+          }
+        }
+        saveRecords([...byId.values()]);
+        render();
+        alert(`Ripristino completato. Nuove/aggiornate: ${added} rilevazioni.`);
+      } catch {
+        alert("File JSON non valido.");
+      } finally {
+        fileInput.value = "";
+      }
+    };
+
+    document.getElementById("exportCsv").onclick = () => {
+      const recs = getFiltered();
+      const header = "data,ora,fascia,sys,dia,bpm,note\n";
+      const csv = header + recs.map(r => `${r.data},${r.ora},${r.fascia},${r.sys},${r.dia},${r.bpm},"${(r.note || "").replace(/"/g, '""')}"`).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "pressione.csv";
+      a.click();
+    };
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+    }
+
+    const now = new Date();
+    document.getElementById("data").value = now.toISOString().slice(0, 10);
+    document.getElementById("ora").value = now.toTimeString().slice(0, 5);
+    render();
+  </script>
+</body>
+</html>
